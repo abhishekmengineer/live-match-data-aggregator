@@ -1,0 +1,113 @@
+# Full stack in Docker:
+#   docker compose up -d --build          db + provider-b mock + aggregator
+#   docker compose run --rm provider-a    push a Provider A scenario
+#   docker compose run --rm tests         run the whole test suite
+# provider-a and tests are in the "tools" profile, so `up` does not start them.
+#
+# Postgres is NOT published on the host: the containers reach it as db:5432 on
+# the Compose network, so a Postgres already running on the host never conflicts.
+# (docker-compose.db-port.yml publishes it for `npm run db:up`.)
+# The aggregator and Provider B ports can be moved if they are taken, e.g.
+#   AGGREGATOR_HOST_PORT=3001 PROVIDER_B_HOST_PORT=4001 docker compose up -d --build
+
+x-app-build: &app-build
+  context: .
+  target: app
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: aggregator-db
+    environment:
+      POSTGRES_USER: sports
+      POSTGRES_PASSWORD: sports
+      POSTGRES_DB: aggregator          # app database
+    volumes:
+      # Named volume => data survives container restarts and `docker compose down`.
+      # `docker compose down -v` wipes it.
+      - pgdata:/var/lib/postgresql/data
+      # Runs ONCE, on first init of an empty volume: creates aggregator_test.
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sports -d aggregator"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  provider-b:
+    build: *app-build
+    image: live-match-aggregator:latest
+    command: ["node", "mocks/provider-b/server.js"]
+    init: true
+    environment:
+      PROVIDER_B_PORT: "4000"
+    ports:
+      - "${PROVIDER_B_HOST_PORT:-4000}:4000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:4000/control/state >/dev/null || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  aggregator:
+    build: *app-build
+    image: live-match-aggregator:latest
+    command: ["node", "src/server.js"]   # runs migrations + seed on startup
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+      provider-b:
+        condition: service_healthy
+    environment:
+      PORT: "3000"
+      DATABASE_URL: postgres://sports:sports@db:5432/aggregator
+      PRIMARY_PROVIDER: ${PRIMARY_PROVIDER:-provider-a}
+      PROVIDER_B_BASE_URL: http://provider-b:4000
+      POLL_INTERVAL_MS: "2000"
+      POLL_TIMEOUT_MS: "1500"
+      POLL_ENABLED: "true"
+    ports:
+      - "${AGGREGATOR_HOST_PORT:-3000}:3000"
+    healthcheck:
+      # /health answers 200 for ok and degraded, 503 when the database is down.
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/health >/dev/null || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # Push generator. Extra arguments are passed through, e.g.
+  #   docker compose run --rm provider-a --scenario full-match
+  provider-a:
+    build: *app-build
+    image: live-match-aggregator:latest
+    profiles: ["tools"]
+    entrypoint: ["node", "mocks/provider-a/pushGenerator.js"]
+    command: []
+    init: true
+    depends_on:
+      aggregator:
+        condition: service_healthy
+    environment:
+      PROVIDER_A_WEBHOOK_URL: http://aggregator:3000/webhooks/provider-a
+
+  # Test suite against the separate aggregator_test database.
+  #   docker compose run --rm tests                        # everything
+  #   docker compose run --rm tests npm run test:required  # only [REQ n]
+  tests:
+    build:
+      context: .
+      target: test
+    image: live-match-aggregator:test
+    profiles: ["tools"]
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://sports:sports@db:5432/aggregator
+      TEST_DATABASE_URL: postgres://sports:sports@db:5432/aggregator_test
+
+volumes:
+  pgdata:

@@ -1,0 +1,8 @@
+# Override used by `npm run db:up`: runs only Postgres in Docker and publishes
+# it on the host, for running the aggregator with npm (see README section 2).
+#   PG_HOST_PORT=5433 npm run db:up    if the host's 5432 is taken
+#                                      (then use 5433 in both URLs in .env)
+services:
+  db:
+    ports:
+      - "${PG_HOST_PORT:-5432}:5432"

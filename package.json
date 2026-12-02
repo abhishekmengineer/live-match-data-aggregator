@@ -1,0 +1,31 @@
+{
+  "name": "live-match-data-aggregator",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Aggregates one live cricket match from a push provider (A) and a poll provider (B) and serves a single read API.",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=20.12"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "migrate": "node src/db/migrate.js",
+    "mock:a": "node mocks/provider-a/pushGenerator.js",
+    "mock:b": "node mocks/provider-b/server.js",
+    "db:up": "docker compose -f docker-compose.yml -f docker-compose.db-port.yml up -d db",
+    "db:down": "docker compose down",
+    "test": "node --test --test-concurrency=1 test/unit/*.test.js test/integration/*.test.js",
+    "test:unit": "node --test test/unit/*.test.js",
+    "test:integration": "node --test --test-concurrency=1 test/integration/*.test.js",
+    "db:reset": "node scripts/reset-data.js",
+    "test:required": "node --test --test-concurrency=1 --test-name-pattern=REQ test/integration/*.test.js"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "supertest": "^7.3.2"
+  }
+}
